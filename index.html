@@ -47,7 +47,9 @@ input[type=date]{width:100%;padding:12px;font-size:19px;border-radius:12px;borde
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:16px;font-weight:800;margin-left:6px;vertical-align:middle}
 .badge.ef{background:#1f3d29;color:var(--ok)}
 .badge.tj{background:#1c3047;color:var(--blue)}
-.badge.ot{background:#3a3a3a;color:#ddd}
+.badge.ot{background:#4a3a14;color:#ffc04d}
+.v.pe{color:#ffc04d}.mini b.pe{color:#ffc04d}
+.det{font-size:16px;color:var(--mut);margin-top:4px}
 .badge.w{background:#4a2a20;color:var(--warn)}
 .del{margin-top:12px;background:transparent;border:2px solid #6b3a30;color:var(--warn);padding:10px 14px;border-radius:12px;font-size:18px;font-weight:700;cursor:pointer}
 .empty{color:var(--mut);text-align:center;padding:30px 10px}
@@ -129,11 +131,22 @@ function parseCSV(t){
   if(f!==''||row.length){row.push(f);rows.push(row)}
   return rows.filter(r=>r.some(x=>String(x).trim()!==''));
 }
+// efectivo y tarjeta se cobran en el momento; todo lo demás
+// (abonados, transferencias, Bizum...) queda pendiente de cobro
 function tipoPago(s){
   const n=norm(s);
   if(n.indexOf('efectivo')>=0||n.indexOf('metalico')>=0)return 'efectivo';
-  if(n.indexOf('tarjeta')>=0||n.indexOf('tpv')>=0||n.indexOf('card')>=0)return 'tarjeta';
-  return 'otro';
+  if(n.indexOf('tarjeta')>=0||n.indexOf('tpv')>=0||n.indexOf('card')>=0||n.indexOf('datafono')>=0)return 'tarjeta';
+  return 'pendiente';
+}
+// Nombre del método pendiente, para el detalle
+function nombrePendiente(s){
+  const n=norm(s);
+  if(n.indexOf('abonad')>=0||n.indexOf('cuenta')>=0||n.indexOf('credito')>=0)return 'Abonados';
+  if(n.indexOf('transf')>=0)return 'Transferencias';
+  if(n.indexOf('bizum')>=0)return 'Bizum';
+  const t=String(s||'').trim();
+  return t?t.charAt(0).toUpperCase()+t.slice(1):'Sin método';
 }
 function limpiaDir(s){return String(s||'').replace(/\s*Galicia\s+Espa(ñ|n)a\s*$/i,'').replace(/^Lugar del\s+/i,'').trim()}
 // Convierte el texto del CSV de Smart TD en una lista de servicios
@@ -183,12 +196,16 @@ function mezclar(base,nuevos){
   return {added,dup};
 }
 function totales(lista){
-  const t={n:lista.length,total:0,efectivo:0,tarjeta:0,otro:0,km:0,taximetro:0,suplementos:0,propinas:0,peajes:0};
+  const t={n:lista.length,total:0,efectivo:0,tarjeta:0,pendiente:0,km:0,taximetro:0,suplementos:0,propinas:0,peajes:0};
+  const det={};
   for(const s of lista){
-    t.total+=s.total;t[s.pagoTipo]+=s.total;t.km+=s.km;
+    const tipo=tipoPago(s.pago); // se recalcula: también reclasifica turnos ya guardados
+    t.total+=s.total;t[tipo]+=s.total;t.km+=s.km;
+    if(tipo==='pendiente'){const k=nombrePendiente(s.pago);det[k]=(det[k]||0)+s.total}
     t.taximetro+=s.taximetro;t.suplementos+=s.suplementos;t.propinas+=s.propinas;t.peajes+=s.peajes;
   }
   for(const k in t)if(k!=='n')t[k]=r2(t[k]);
+  t.pendDet=Object.entries(det).map(([k,v])=>[k,r2(v)]).sort((a,b)=>b[1]-a[1]);
   return t;
 }
 function agruparTurnos(lista){
@@ -230,6 +247,8 @@ function filtrados(){
   return db.servicios.filter(s=>{const d=s.inicio.slice(0,10);return d>=a&&d<=b});
 }
 const abiertos=new Set();
+// Detalle del pendiente: "Abonados 13,50 € · Transferencias 20,00 €"
+function detTxt(t){return t.pendDet.length?`<div class="det">${t.pendDet.map(([k,v])=>esc(k)+' '+eur(v)).join(' · ')}</div>`:''}
 function render(){
   const lista=filtrados(),t=totales(lista),turnos=agruparTurnos(lista);
   const epk=t.km?t.total/t.km:0,eps=t.n?t.total/t.n:0;
@@ -245,13 +264,13 @@ function render(){
     <div class="stat"><div class="l">Suplementos</div><div class="v">${eur(t.suplementos)}</div></div>
     ${t.propinas?`<div class="stat"><div class="l">Propinas</div><div class="v">${eur(t.propinas)}</div></div>`:''}
     ${t.peajes?`<div class="stat"><div class="l">Peajes</div><div class="v">${eur(t.peajes)}</div></div>`:''}
-    ${t.otro?`<div class="stat"><div class="l">Otros pagos</div><div class="v">${eur(t.otro)}</div></div>`:''}
+    ${t.pendiente?`<div class="stat big"><div class="l">Pendiente de cobro</div><div class="v pe">${eur(t.pendiente)}</div>${detTxt(t)}</div>`:''}
   </div>`;
   if(!turnos.length){$('lista').innerHTML=`<div class="empty">${db.servicios.length?'No hay turnos en este periodo.':'Aún no hay turnos. Pulsa «Importar turno» y elige el CSV del taxímetro.'}</div>`;return}
   $('lista').innerHTML=turnos.map(tu=>{
     const x=totales(tu.servicios),open=abiertos.has(tu.id);
     const servs=open?tu.servicios.map(s=>{
-      const bc=s.pagoTipo==='efectivo'?'ef':s.pagoTipo==='tarjeta'?'tj':'ot';
+      const tp=tipoPago(s.pago),bc=tp==='efectivo'?'ef':tp==='tarjeta'?'tj':'ot';
       const bajo=s.km>2&&s.total/s.km<1;
       return `<div class="serv"><div class="a"><span>${hora(s.inicio)} <span class="badge ${bc}">${esc(s.pago||'—')}</span>${bajo?'<span class="badge w">&lt;1 €/km</span>':''}</span><span>${eur(s.total)}</span></div>
       <div class="b">${kmf(s.km)} · ${hora(s.inicio)}–${hora(s.fin)}${s.suplementos?' · supl. '+eur(s.suplementos):''}${s.propinas?' · propina '+eur(s.propinas):''}${s.peajes?' · peaje '+eur(s.peajes):''}</div>
@@ -260,7 +279,7 @@ function render(){
     return `<div class="card"><div class="turno-h" data-t="${esc(tu.id)}">
       <div><div class="t1">${fechaBonita(tu.inicio)}</div><div class="t2">Turno ${esc(tu.numero)} · ${hora(tu.inicio)}–${hora(tu.fin)} · ${x.n} serv.</div></div>
       <div class="tot">${eur(x.total)}</div></div>
-      <div class="mini"><span>Efectivo <b class="ef">${eur(x.efectivo)}</b></span><span>Tarjeta <b class="tj">${eur(x.tarjeta)}</b></span><span>${kmf(x.km)}</span></div>
+      <div class="mini"><span>Efectivo <b class="ef">${eur(x.efectivo)}</b></span><span>Tarjeta <b class="tj">${eur(x.tarjeta)}</b></span>${x.pendiente?`<span>Pendiente <b class="pe">${eur(x.pendiente)}</b></span>`:''}<span>${kmf(x.km)}</span></div>
       ${servs}</div>`;
   }).join('');
 }
@@ -331,8 +350,8 @@ $('lista').onclick=e=>{
 function csvPeriodo(){
   const l=filtrados();if(!l.length){toast('No hay servicios en este periodo',true);return null}
   const n=x=>String(x).replace('.',','),q=x=>'"'+String(x).replace(/"/g,'""')+'"';
-  const cab=['Turno','Servicio','Inicio','Fin','Pago','Tipo servicio','Km','Origen','Destino','Taxímetro','Suplementos','Propinas','Peajes','Total'];
-  const filas=l.map(s=>[q(s.turno),q(s.servicio),q(s.inicio),q(s.fin),q(s.pago),q(s.tipo),n(s.km),q(s.origen),q(s.destino),n(s.taximetro),n(s.suplementos),n(s.propinas),n(s.peajes),n(s.total)].join(';'));
+  const cab=['Turno','Servicio','Inicio','Fin','Pago','Cobro','Tipo servicio','Km','Origen','Destino','Taxímetro','Suplementos','Propinas','Peajes','Total'];
+  const filas=l.map(s=>[q(s.turno),q(s.servicio),q(s.inicio),q(s.fin),q(s.pago),q({efectivo:'Efectivo',tarjeta:'Tarjeta',pendiente:'Pendiente de cobro'}[tipoPago(s.pago)]),q(s.tipo),n(s.km),q(s.origen),q(s.destino),n(s.taximetro),n(s.suplementos),n(s.propinas),n(s.peajes),n(s.total)].join(';'));
   return {nombre:`MisTurnos_${$('dDesde').value}_${$('dHasta').value}.csv`,texto:'﻿'+cab.join(';')+'\n'+filas.join('\n'),lista:l};
 }
 $('bCsv').onclick=()=>{
@@ -346,7 +365,7 @@ $('bShare').onclick=async()=>{
   const desde=$('dDesde').value.split('-').reverse().join('/'),hasta=$('dHasta').value.split('-').reverse().join('/');
   const resumen=`Turnos del ${desde} al ${hasta}\n`+
     `Recaudado: ${eur(t.total)}\nEfectivo: ${eur(t.efectivo)}\nTarjeta: ${eur(t.tarjeta)}`+
-    (t.otro?`\nOtros pagos: ${eur(t.otro)}`:'')+`\nServicios: ${t.n} · ${kmf(t.km)}`;
+    (t.pendiente?`\nPendiente de cobro: ${eur(t.pendiente)} (${t.pendDet.map(([k,v])=>k+' '+eur(v)).join(', ')})`:'')+`\nServicios: ${t.n} · ${kmf(t.km)}`;
   const file=new File([c.texto],c.nombre,{type:'text/csv'});
   try{
     if(navigator.canShare&&navigator.canShare({files:[file]})){
