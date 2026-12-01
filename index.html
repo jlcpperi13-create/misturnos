@@ -52,6 +52,7 @@ input[type=date]{width:100%;padding:12px;font-size:19px;border-radius:12px;borde
 .det{font-size:16px;color:var(--mut);margin-top:4px}
 .badge.w{background:#4a2a20;color:var(--warn)}
 .del{margin-top:12px;background:transparent;border:2px solid #6b3a30;color:var(--warn);padding:10px 14px;border-radius:12px;font-size:18px;font-weight:700;cursor:pointer}
+.cierre{margin-top:14px;padding:8px 12px;border-radius:10px;background:var(--card2);color:var(--acc);font-size:18px;font-weight:800}
 .empty{color:var(--mut);text-align:center;padding:30px 10px}
 #toast{position:fixed;left:12px;right:12px;bottom:16px;max-width:700px;margin:0 auto;padding:16px;border-radius:14px;background:#244a30;color:#fff;font-size:19px;font-weight:700;display:none;z-index:10;box-shadow:0 6px 20px #0008}
 #toast.err{background:#5a2a22}
@@ -214,6 +215,23 @@ function agruparTurnos(lista){
   return [...m.entries()].map(([id,ss])=>({id,numero:ss[0].turno,inicio:ss[0].inicio,fin:ss[ss.length-1].fin,servicios:ss}))
     .sort((a,b)=>a.inicio<b.inicio?1:-1);
 }
+// Junta los turnos (cierres) del mismo día en una sola tarjeta.
+// Solo cambia cómo se ve: los datos guardados no se tocan.
+// Un turno de noche que pasa de las 00:00 cuenta en el día en que empezó.
+function agruparDias(lista){
+  const m=new Map();
+  for(const tu of agruparTurnos(lista)){
+    const f=tu.inicio.slice(0,10);
+    if(!m.has(f))m.set(f,[]);
+    m.get(f).push(tu);
+  }
+  return [...m.entries()].map(([fecha,tus])=>{
+    tus.sort((a,b)=>a.inicio<b.inicio?-1:1);
+    const servicios=tus.flatMap(t=>t.servicios);
+    const fin=tus.reduce((x,t)=>t.fin>x?t.fin:x,tus[0].fin);
+    return {fecha,turnos:tus,servicios,inicio:tus[0].inicio,fin};
+  }).sort((a,b)=>a.fecha<b.fecha?1:-1);
+}
 /*ENDCORE*/
 
 const KEY='misturnos_v1';
@@ -250,13 +268,13 @@ const abiertos=new Set();
 // Detalle del pendiente: "Abonados 13,50 € · Transferencias 20,00 €"
 function detTxt(t){return t.pendDet.length?`<div class="det">${t.pendDet.map(([k,v])=>esc(k)+' '+eur(v)).join(' · ')}</div>`:''}
 function render(){
-  const lista=filtrados(),t=totales(lista),turnos=agruparTurnos(lista);
+  const lista=filtrados(),t=totales(lista),dias=agruparDias(lista);
   const epk=t.km?t.total/t.km:0,eps=t.n?t.total/t.n:0;
   $('resumen').innerHTML=`<div class="grid">
     <div class="stat big"><div class="l">Recaudado</div><div class="v">${eur(t.total)}</div></div>
     <div class="stat"><div class="l">Efectivo</div><div class="v ef">${eur(t.efectivo)}</div></div>
     <div class="stat"><div class="l">Tarjeta</div><div class="v tj">${eur(t.tarjeta)}</div></div>
-    <div class="stat"><div class="l">Turnos</div><div class="v">${turnos.length}</div></div>
+    <div class="stat"><div class="l">Días</div><div class="v">${dias.length}</div></div>
     <div class="stat"><div class="l">Servicios</div><div class="v">${t.n}</div></div>
     <div class="stat"><div class="l">Km con cliente</div><div class="v">${kmf(t.km)}</div></div>
     <div class="stat"><div class="l">€/km</div><div class="v">${epk.toLocaleString('es-ES',{maximumFractionDigits:2})}</div></div>
@@ -266,18 +284,28 @@ function render(){
     ${t.peajes?`<div class="stat"><div class="l">Peajes</div><div class="v">${eur(t.peajes)}</div></div>`:''}
     ${t.pendiente?`<div class="stat big"><div class="l">Pendiente de cobro</div><div class="v pe">${eur(t.pendiente)}</div>${detTxt(t)}</div>`:''}
   </div>`;
-  if(!turnos.length){$('lista').innerHTML=`<div class="empty">${db.servicios.length?'No hay turnos en este periodo.':'Aún no hay turnos. Pulsa «Importar turno» y elige el CSV del taxímetro.'}</div>`;return}
-  $('lista').innerHTML=turnos.map(tu=>{
-    const x=totales(tu.servicios),open=abiertos.has(tu.id);
-    const servs=open?tu.servicios.map(s=>{
-      const tp=tipoPago(s.pago),bc=tp==='efectivo'?'ef':tp==='tarjeta'?'tj':'ot';
-      const bajo=s.km>2&&s.total/s.km<1;
-      return `<div class="serv"><div class="a"><span>${hora(s.inicio)} <span class="badge ${bc}">${esc(s.pago||'—')}</span>${bajo?'<span class="badge w">&lt;1 €/km</span>':''}</span><span>${eur(s.total)}</span></div>
+  if(!dias.length){$('lista').innerHTML=`<div class="empty">${db.servicios.length?'No hay turnos en este periodo.':'Aún no hay turnos. Pulsa «Importar turno» y elige el CSV del taxímetro.'}</div>`;return}
+  const servHTML=s=>{
+    const tp=tipoPago(s.pago),bc=tp==='efectivo'?'ef':tp==='tarjeta'?'tj':'ot';
+    const bajo=s.km>2&&s.total/s.km<1;
+    return `<div class="serv"><div class="a"><span>${hora(s.inicio)} <span class="badge ${bc}">${esc(s.pago||'—')}</span>${bajo?'<span class="badge w">&lt;1 €/km</span>':''}</span><span>${eur(s.total)}</span></div>
       <div class="b">${kmf(s.km)} · ${hora(s.inicio)}–${hora(s.fin)}${s.suplementos?' · supl. '+eur(s.suplementos):''}${s.propinas?' · propina '+eur(s.propinas):''}${s.peajes?' · peaje '+eur(s.peajes):''}</div>
-      <div class="b">${esc(s.origen)} → ${esc(s.destino)}</div></div>`}).join('')+
-      `<button class="del" data-del="${esc(tu.id)}">🗑️ Borrar este turno</button>`:'';
-    return `<div class="card"><div class="turno-h" data-t="${esc(tu.id)}">
-      <div><div class="t1">${fechaBonita(tu.inicio)}</div><div class="t2">Turno ${esc(tu.numero)} · ${hora(tu.inicio)}–${hora(tu.fin)} · ${x.n} serv.</div></div>
+      <div class="b">${esc(s.origen)} → ${esc(s.destino)}</div></div>`;
+  };
+  $('lista').innerHTML=dias.map(d=>{
+    const x=totales(d.servicios),open=abiertos.has(d.fecha),varios=d.turnos.length>1;
+    const nums=[...new Set(d.turnos.map(tu=>tu.numero).filter(Boolean))];
+    let servs='';
+    if(open){
+      servs=d.turnos.map(tu=>{
+        const y=totales(tu.servicios);
+        const cab=varios?`<div class="cierre">Turno ${esc(tu.numero)} · ${hora(tu.inicio)}–${hora(tu.fin)} · ${eur(y.total)}</div>`:'';
+        return cab+tu.servicios.map(servHTML).join('')+
+          `<button class="del" data-del="${esc(tu.id)}">🗑️ Borrar ${varios?'turno '+esc(tu.numero):'este turno'}</button>`;
+      }).join('');
+    }
+    return `<div class="card"><div class="turno-h" data-t="${esc(d.fecha)}">
+      <div><div class="t1">${fechaBonita(d.inicio)}</div><div class="t2">${nums.length>1?'Turnos '+nums.map(esc).join(' y '):'Turno '+esc(nums[0]||'')} · ${hora(d.inicio)}–${hora(d.fin)} · ${x.n} serv.</div></div>
       <div class="tot">${eur(x.total)}</div></div>
       <div class="mini"><span>Efectivo <b class="ef">${eur(x.efectivo)}</b></span><span>Tarjeta <b class="tj">${eur(x.tarjeta)}</b></span>${x.pendiente?`<span>Pendiente <b class="pe">${eur(x.pendiente)}</b></span>`:''}<span>${kmf(x.km)}</span></div>
       ${servs}</div>`;
