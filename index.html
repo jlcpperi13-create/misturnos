@@ -58,6 +58,23 @@ input[type=date]{width:100%;padding:12px;font-size:19px;border-radius:12px;borde
 #toast.err{background:#5a2a22}
 .hide{display:none}
 small.note{display:block;color:var(--mut);font-size:16px;margin-top:6px}
+.tk-btn{margin-top:8px;background:transparent;border:2px solid var(--line);color:var(--txt);padding:8px 14px;border-radius:12px;font-size:18px;font-weight:700;cursor:pointer}
+.fld{display:block;color:var(--mut);font-size:17px;margin:8px 0}
+.fld input{width:100%;padding:12px;font-size:19px;border-radius:12px;border:2px solid var(--line);background:var(--card2);color:var(--txt)}
+#tkModal{position:fixed;inset:0;background:#000d;z-index:20;overflow:auto;padding:16px;display:none}
+#tkModal.on{display:block}
+.papel{background:#fff;color:#000;max-width:460px;margin:0 auto;padding:16px 10px;border-radius:6px}
+.papel pre{margin:0;font:700 min(5.2vw,24px)/1.25 "Courier New",Courier,monospace;white-space:pre}
+.tk-bar{max-width:460px;margin:12px auto}
+#printArea{display:none}
+/* Impresión: solo el ticket, en papel de 5 cm de ancho x 15 cm de largo */
+@media print{
+  @page{size:50mm 150mm;margin:0}
+  html,body{background:#fff!important;color:#000!important}
+  body>*{display:none!important}
+  #printArea{display:block!important;width:50mm;padding:3mm 2.5mm}
+  #printArea pre{margin:0;font:700 3.05mm/1.25 "Courier New",Courier,monospace;color:#000;white-space:pre}
+}
 </style>
 </head>
 <body>
@@ -90,9 +107,26 @@ small.note{display:block;color:var(--mut);font-size:16px;margin-top:6px}
   <button class="btn sec" id="bImport">📥 Importar turno (CSV)</button>
   <button class="btn sec" id="bShare">📤 Enviar periodo (WhatsApp, correo…)</button>
   <button class="btn sec" id="bCsv">📄 Exportar periodo (Excel)</button>
+  <h2>Datos del ticket</h2>
+  <div class="card">
+    <label class="fld">Titular<input id="tkTit" autocomplete="off"></label>
+    <label class="fld">Nº licencia<input id="tkLic" autocomplete="off"></label>
+    <label class="fld">Matrícula<input id="tkMat" autocomplete="off"></label>
+    <label class="fld">N.I.F.<input id="tkNif" autocomplete="off"></label>
+    <button class="btn sec" id="bTkSave">💾 Guardar datos del ticket</button>
+    <small class="note">Salen en la cabecera de los tickets que imprimas. Se guardan solo en este móvil.</small>
+  </div>
   <small class="note">Los datos se guardan solo en este móvil. Haz una copia de vez en cuando por si se borran los datos del navegador.</small>
 </main>
 <div id="toast"></div>
+<div id="tkModal">
+  <div class="papel"><pre id="tkPre"></pre></div>
+  <div class="row tk-bar">
+    <button class="btn" id="bTkPrint">🖨️ Imprimir</button>
+    <button class="btn sec" id="bTkClose">Cerrar</button>
+  </div>
+</div>
+<div id="printArea"><pre id="tkPrint"></pre></div>
 
 <script>
 /*CORE*/
@@ -232,6 +266,48 @@ function agruparDias(lista){
     return {fecha,turnos:tus,servicios,inicio:tus[0].inicio,fin};
   }).sort((a,b)=>a.fecha<b.fecha?1:-1);
 }
+// Líneas del ticket, como el de la impresora del taxímetro (24 caracteres de ancho)
+function tkLineas(s,cab){
+  const W=24,L=[];cab=cab||{};
+  const n2=x=>(Math.round(x*100)/100).toFixed(2).replace('.',',');
+  const eu=x=>n2(x)+'EUR';
+  const ctr=t=>' '.repeat(Math.max(0,Math.floor((W-t.length)/2)))+t;
+  const wrap=t=>{const out=[];let line='';
+    for(const w of String(t||'').trim().split(/\s+/)){
+      if(!w)continue;
+      if(!line)line=w;else if((line+' '+w).length<=W)line+=' '+w;else{out.push(line);line=w}
+      while(line.length>W){out.push(line.slice(0,W));line=line.slice(W)}
+    }
+    if(line)out.push(line);return out};
+  const lr=(a,b)=>{b=String(b);if(a.length+1+b.length<=W)L.push(a+' '.repeat(W-a.length-b.length)+b);else{L.push(a);L.push(b.slice(-W).padStart(W))}};
+  if(cab.titular)L.push(...wrap(String(cab.titular).toUpperCase()));
+  if(cab.licencia)lr('Nº LICENCIA:',cab.licencia);
+  if(cab.matricula)lr('MATRICULA:',String(cab.matricula).toUpperCase());
+  if(cab.nif)lr('N.I.F.:',String(cab.nif).toUpperCase());
+  const [y,m,d]=s.inicio.slice(0,10).split('-');
+  lr('FECHA:',d+'/'+m+'/'+y.slice(2));
+  lr('Nº RECIBO:',s.servicio||'');
+  const peaje=r2(s.peajes||0),imp=r2(s.total-peaje);
+  lr('IMPORTE:',eu(imp));
+  lr('PEAJES:',eu(peaje));
+  lr('TOTAL(I/IVA)',eu(s.total));
+  L.push('IVA INCL. 10%');
+  lr('DIST. SERVICIO:',(s.km||0).toFixed(1).replace('.',',')+' km');
+  if(s.tarifa)lr('TARIFAS TR:',s.tarifa);
+  lr('HORA INICIO:',s.inicio.slice(11,16));
+  lr('HORA FINAL:',(s.fin||s.inicio).slice(11,16));
+  L.push('-ORIGEN:',...wrap(s.origen));
+  L.push('-DESTINO:',...wrap(s.destino));
+  L.push('',ctr('--- CLIENTE ---'),'','NIF:','NOMBRE:','DIRECCIÓN:','','');
+  L.push(':'.repeat(W),':'.repeat(10)+'IVA'+':'.repeat(11));
+  const fila=(a,b,c,e)=>a.padEnd(4)+b.padStart(7)+c.padStart(6)+e.padStart(7);
+  L.push(fila('TIP','BASE €','IVA €','TOT.€'));
+  const iva=(tot,p)=>{const b=r2(tot/(1+p/100));return [b,r2(tot-b)]};
+  if(imp){const [b,i]=iva(imp,10);L.push(fila('10%',n2(b),n2(i),n2(imp)))}
+  if(peaje){const [b,i]=iva(peaje,21);L.push(fila('21%',n2(b),n2(i),n2(peaje)))}
+  L.push('',ctr('** COPIA **'));
+  return L;
+}
 /*ENDCORE*/
 
 const KEY='misturnos_v1';
@@ -290,7 +366,8 @@ function render(){
     const bajo=s.km>2&&s.total/s.km<1;
     return `<div class="serv"><div class="a"><span>${hora(s.inicio)} <span class="badge ${bc}">${esc(s.pago||'—')}</span>${bajo?'<span class="badge w">&lt;1 €/km</span>':''}</span><span>${eur(s.total)}</span></div>
       <div class="b">${kmf(s.km)} · ${hora(s.inicio)}–${hora(s.fin)}${s.suplementos?' · supl. '+eur(s.suplementos):''}${s.propinas?' · propina '+eur(s.propinas):''}${s.peajes?' · peaje '+eur(s.peajes):''}</div>
-      <div class="b">${esc(s.origen)} → ${esc(s.destino)}</div></div>`;
+      <div class="b">${esc(s.origen)} → ${esc(s.destino)}</div>
+      <button class="tk-btn" data-tk="${esc(claveServ(s))}">🧾 Ver ticket</button></div>`;
   };
   $('lista').innerHTML=dias.map(d=>{
     const x=totales(d.servicios),open=abiertos.has(d.fecha),varios=d.turnos.length>1;
@@ -371,6 +448,8 @@ $('dDesde').onchange=$('dHasta').onchange=()=>{document.querySelectorAll('.chip'
 $('lista').onclick=e=>{
   const del=e.target.closest('[data-del]');
   if(del){const id=del.dataset.del;if(confirm('¿Borrar este turno y todos sus servicios?')){db.servicios=db.servicios.filter(s=>s.turnoId!==id);save();render();toast('Turno borrado')}return}
+  const tk=e.target.closest('[data-tk]');
+  if(tk){abrirTicket(tk.dataset.tk);return}
   const h=e.target.closest('[data-t]');
   if(h){const id=h.dataset.t;abiertos.has(id)?abiertos.delete(id):abiertos.add(id);render()}
 };
@@ -408,7 +487,7 @@ $('bShare').onclick=async()=>{
 };
 $('bBackup').onclick=()=>{
   if(!db.servicios.length)return toast('No hay datos que guardar',true);
-  descargar(`MisTurnos_copia_${hoyISO()}.json`,JSON.stringify({app:'MisTurnos',version:1,exportado:new Date().toISOString(),servicios:db.servicios}),'application/json');
+  descargar(`MisTurnos_copia_${hoyISO()}.json`,JSON.stringify({app:'MisTurnos',version:1,exportado:new Date().toISOString(),servicios:db.servicios,ticket:cabT}),'application/json');
 };
 $('bRestore').onclick=()=>$('fileJson').click();
 $('fileJson').onchange=async e=>{
@@ -416,10 +495,33 @@ $('fileJson').onchange=async e=>{
   try{
     const j=JSON.parse(await leerTexto(f));
     if(!j||j.app!=='MisTurnos'||!Array.isArray(j.servicios))throw new Error('No es una copia de MisTurnos');
-    const r=mezclar(db.servicios,j.servicios);save();setRango('todo');
+    const r=mezclar(db.servicios,j.servicios);save();
+    if(j.ticket&&!cabT.titular&&!cabT.nif){cabT=Object.assign(cabT,j.ticket);guardarT();pintarT()}
+    setRango('todo');
     toast(`✅ Copia restaurada: ${r.added} servicios nuevos`+(r.dup?` (${r.dup} ya estaban)`:''));
   }catch(err){toast('Error: '+err.message,true)}
 };
+
+// ---- Ticket (solo lectura) ----
+const TKEY='misturnos_ticket';
+let cabT={titular:'',licencia:'',matricula:'',nif:''};
+function cargarT(){try{const r=localStorage.getItem(TKEY);if(r)cabT=Object.assign(cabT,JSON.parse(r))}catch(e){}}
+function guardarT(){try{localStorage.setItem(TKEY,JSON.stringify(cabT))}catch(e){}}
+function pintarT(){$('tkTit').value=cabT.titular;$('tkLic').value=cabT.licencia;$('tkMat').value=cabT.matricula;$('tkNif').value=cabT.nif}
+$('bTkSave').onclick=()=>{
+  cabT={titular:$('tkTit').value.trim(),licencia:$('tkLic').value.trim(),matricula:$('tkMat').value.trim(),nif:$('tkNif').value.trim()};
+  guardarT();toast('✅ Datos del ticket guardados');
+};
+function abrirTicket(clave){
+  const s=db.servicios.find(x=>claveServ(x)===clave);if(!s)return toast('No encuentro ese servicio',true);
+  const txt=tkLineas(s,cabT).join('\n');
+  $('tkPre').textContent=txt;$('tkPrint').textContent=txt;
+  $('tkModal').classList.add('on');$('tkModal').scrollTop=0;
+  if(!cabT.titular&&!cabT.nif)toast('Rellena «Datos del ticket» (abajo del todo) para que salga la cabecera');
+}
+$('bTkClose').onclick=()=>$('tkModal').classList.remove('on');
+$('bTkPrint').onclick=()=>window.print();
+cargarT();pintarT();
 
 load();setRango('mes');
 recogerCompartidos();

@@ -4,7 +4,7 @@
 // Este archivo va en la MISMA carpeta que index.html y manifest.json.
 // ================================================================
 
-const VERSION = 'misturnos-v1';          // súbelo (v2, v3...) cada vez que cambies este archivo
+const VERSION = 'misturnos-v2';          // súbelo (v2, v3...) cada vez que cambies este archivo
 const CACHE_COMPARTIDOS = 'misturnos-compartidos';
 
 self.addEventListener('install', () => {
