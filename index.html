@@ -67,9 +67,8 @@ small.note{display:block;color:var(--mut);font-size:16px;margin-top:6px}
 .papel pre{margin:0;font:700 min(5.2vw,24px)/1.25 "Courier New",Courier,monospace;white-space:pre}
 .tk-bar{max-width:460px;margin:12px auto}
 #printArea{display:none}
-/* Impresión: solo el ticket, en papel de 5 cm de ancho x 15 cm de largo */
+/* Impresión: solo el ticket, en papel de 5 cm de ancho; el largo se calcula al abrir el ticket */
 @media print{
-  @page{size:50mm 150mm;margin:0}
   html,body{background:#fff!important;color:#000!important}
   body>*{display:none!important}
   #printArea{display:block!important;width:50mm;padding:3mm 2.5mm}
@@ -127,6 +126,7 @@ small.note{display:block;color:var(--mut);font-size:16px;margin-top:6px}
   </div>
 </div>
 <div id="printArea"><pre id="tkPrint"></pre></div>
+<style id="tkPage">@page{size:50mm 150mm;margin:0}</style>
 
 <script>
 /*CORE*/
@@ -516,6 +516,9 @@ function abrirTicket(clave){
   const s=db.servicios.find(x=>claveServ(x)===clave);if(!s)return toast('No encuentro ese servicio',true);
   const txt=tkLineas(s,cabT).join('\n');
   $('tkPre').textContent=txt;$('tkPrint').textContent=txt;
+  // 5 cm de ancho; el largo justo para que quepa todo en una sola hoja
+  const largo=Math.ceil(txt.split('\n').length*3.05*1.25+10);
+  $('tkPage').textContent=`@page{size:50mm ${largo}mm;margin:0}`;
   $('tkModal').classList.add('on');$('tkModal').scrollTop=0;
   if(!cabT.titular&&!cabT.nif)toast('Rellena «Datos del ticket» (abajo del todo) para que salga la cabecera');
 }
