@@ -112,6 +112,8 @@ small.note{display:block;color:var(--mut);font-size:16px;margin-top:6px}
     <label class="fld">Nº licencia<input id="tkLic" autocomplete="off"></label>
     <label class="fld">Matrícula<input id="tkMat" autocomplete="off"></label>
     <label class="fld">N.I.F.<input id="tkNif" autocomplete="off"></label>
+    <label class="fld">Precio suplemento maleta (€)<input id="tkPM" inputmode="decimal" autocomplete="off"></label>
+    <label class="fld">Precio suplemento reserva/bici (€)<input id="tkPR" inputmode="decimal" autocomplete="off"></label>
     <button class="btn sec" id="bTkSave">💾 Guardar datos del ticket</button>
     <small class="note">Salen en la cabecera de los tickets que imprimas. Se guardan solo en este móvil.</small>
   </div>
@@ -120,6 +122,11 @@ small.note{display:block;color:var(--mut);font-size:16px;margin-top:6px}
 <div id="toast"></div>
 <div id="tkModal">
   <div class="papel"><pre id="tkPre"></pre></div>
+  <div class="tk-bar">
+    <label class="fld" style="color:#fff">Nº de recibo del taxímetro (opcional)
+      <input id="tkRec" inputmode="numeric" autocomplete="off" placeholder="Escríbelo si lo tienes"></label>
+    <button class="btn sec" id="bTkRec">Guardar nº de recibo</button>
+  </div>
   <div class="row tk-bar">
     <button class="btn" id="bTkPrint">🖨️ Imprimir</button>
     <button class="btn sec" id="bTkClose">Cerrar</button>
@@ -220,7 +227,10 @@ function mezclar(base,nuevos){
   const existentes=new Set(base.map(claveServ));
   let added=0,dup=0;
   for(const s of nuevos){
-    if(existentes.has(claveServ(s))){dup++;continue}
+    if(existentes.has(claveServ(s))){
+      // ya estaba: solo se le pasa el nº de recibo si lo trae y aquí no lo tiene
+      if(s.recibo){const b=base.find(x=>claveServ(x)===claveServ(s));if(b&&!b.recibo)b.recibo=s.recibo}
+      dup++;continue}
     if(!s.turnoId){
       const mismo=base.find(b=>b.turno===s.turno&&diasEntre(b.inicio,s.inicio)<=1);
       s.turnoId=mismo?mismo.turnoId:(s.turno||'x')+'_'+s.inicio.slice(0,10);
@@ -266,6 +276,15 @@ function agruparDias(lista){
     return {fecha,turnos:tus,servicios,inicio:tus[0].inicio,fin};
   }).sort((a,b)=>a.fecha<b.fecha?1:-1);
 }
+// Reparte el total de suplementos en maletas y reserva/bici (precios fijos de tarifa)
+function tkSuplementos(sup,pm,pr){
+  if(!(pm>0)||!(pr>0))return null;
+  for(let k=0;k<=20;k++){
+    const resto=r2(sup-pr*k);if(resto<-0.001)break;
+    const m=resto/pm;if(Math.abs(m-Math.round(m))<0.001)return {reserva:r2(pr*k),maletas:r2(resto)};
+  }
+  return null;
+}
 // Líneas del ticket, como el de la impresora del taxímetro (24 caracteres de ancho)
 function tkLineas(s,cab){
   const W=24,L=[];cab=cab||{};
@@ -286,10 +305,18 @@ function tkLineas(s,cab){
   if(cab.nif)lr('N.I.F.:',String(cab.nif).toUpperCase());
   const [y,m,d]=s.inicio.slice(0,10).split('-');
   lr('FECHA:',d+'/'+m+'/'+y.slice(2));
-  lr('Nº RECIBO:',s.servicio||'');
-  const peaje=r2(s.peajes||0),imp=r2(s.total-peaje);
-  lr('IMPORTE:',eu(imp));
-  lr('PEAJES:',eu(peaje));
+  // El CSV de Smart TD no trae el nº de recibo: solo sale si lo has apuntado a mano
+  if(s.recibo)lr('Nº RECIBO:',s.recibo);else lr('Nº SERVICIO:',s.servicio||'');
+  const taxi=r2(s.taximetro||0),sup=r2(s.suplementos||0),peaje=r2(s.peajes||0),prop=r2(s.propinas||0);
+  lr('IMPORTE:',eu(taxi));
+  if(sup){
+    // El CSV trae los suplementos juntos: se separan con los precios de maleta y reserva/bici
+    const p=tkSuplementos(sup,num(cab.pMaleta||'0,60'),num(cab.pReserva||'3,20'));
+    if(p){if(p.maletas)lr('MALETAS:',eu(p.maletas));if(p.reserva)lr('RES BICIS:',eu(p.reserva))}
+    else lr('SUPLEMENTOS:',eu(sup));
+  }
+  if(peaje)lr('PEAJES:',eu(peaje));
+  if(prop)lr('VARIOS:',eu(prop));
   lr('TOTAL(I/IVA)',eu(s.total));
   L.push('IVA INCL. 10%');
   lr('DIST. SERVICIO:',(s.km||0).toFixed(1).replace('.',',')+' km');
@@ -303,6 +330,8 @@ function tkLineas(s,cab){
   const fila=(a,b,c,e)=>a.padEnd(4)+b.padStart(7)+c.padStart(6)+e.padStart(7);
   L.push(fila('TIP','BASE €','IVA €','TOT.€'));
   const iva=(tot,p)=>{const b=r2(tot/(1+p/100));return [b,r2(tot-b)]};
+  // 10 %: taxímetro + suplementos · 21 %: peajes · las propinas (VARIOS) no llevan IVA
+  const imp=r2(taxi+sup);
   if(imp){const [b,i]=iva(imp,10);L.push(fila('10%',n2(b),n2(i),n2(imp)))}
   if(peaje){const [b,i]=iva(peaje,21);L.push(fila('21%',n2(b),n2(i),n2(peaje)))}
   L.push('',ctr('** COPIA **'));
@@ -504,16 +533,18 @@ $('fileJson').onchange=async e=>{
 
 // ---- Ticket (solo lectura) ----
 const TKEY='misturnos_ticket';
-let cabT={titular:'',licencia:'',matricula:'',nif:''};
+let cabT={titular:'',licencia:'',matricula:'',nif:'',pMaleta:'0,60',pReserva:'3,20'};
 function cargarT(){try{const r=localStorage.getItem(TKEY);if(r)cabT=Object.assign(cabT,JSON.parse(r))}catch(e){}}
 function guardarT(){try{localStorage.setItem(TKEY,JSON.stringify(cabT))}catch(e){}}
-function pintarT(){$('tkTit').value=cabT.titular;$('tkLic').value=cabT.licencia;$('tkMat').value=cabT.matricula;$('tkNif').value=cabT.nif}
+function pintarT(){$('tkPM').value=cabT.pMaleta;$('tkPR').value=cabT.pReserva;$('tkTit').value=cabT.titular;$('tkLic').value=cabT.licencia;$('tkMat').value=cabT.matricula;$('tkNif').value=cabT.nif}
 $('bTkSave').onclick=()=>{
-  cabT={titular:$('tkTit').value.trim(),licencia:$('tkLic').value.trim(),matricula:$('tkMat').value.trim(),nif:$('tkNif').value.trim()};
+  cabT={pMaleta:$('tkPM').value.trim()||'0,60',pReserva:$('tkPR').value.trim()||'3,20',titular:$('tkTit').value.trim(),licencia:$('tkLic').value.trim(),matricula:$('tkMat').value.trim(),nif:$('tkNif').value.trim()};
   guardarT();toast('✅ Datos del ticket guardados');
 };
+let tkActual=null;
 function abrirTicket(clave){
   const s=db.servicios.find(x=>claveServ(x)===clave);if(!s)return toast('No encuentro ese servicio',true);
+  tkActual=clave;$('tkRec').value=s.recibo||'';
   const txt=tkLineas(s,cabT).join('\n');
   $('tkPre').textContent=txt;$('tkPrint').textContent=txt;
   // 5 cm de ancho; el largo justo para que quepa todo en una sola hoja
@@ -522,6 +553,12 @@ function abrirTicket(clave){
   $('tkModal').classList.add('on');$('tkModal').scrollTop=0;
   if(!cabT.titular&&!cabT.nif)toast('Rellena «Datos del ticket» (abajo del todo) para que salga la cabecera');
 }
+$('bTkRec').onclick=()=>{
+  const s=db.servicios.find(x=>claveServ(x)===tkActual);if(!s)return;
+  const v=$('tkRec').value.trim();
+  if(v)s.recibo=v;else delete s.recibo;
+  if(save()){abrirTicket(tkActual);toast(v?'✅ Nº de recibo guardado':'Nº de recibo borrado')}
+};
 $('bTkClose').onclick=()=>$('tkModal').classList.remove('on');
 $('bTkPrint').onclick=()=>window.print();
 cargarT();pintarT();
